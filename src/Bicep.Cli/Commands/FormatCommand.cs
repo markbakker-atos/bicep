@@ -16,6 +16,7 @@ using Bicep.Core.SourceGraph;
 using Bicep.Core.Text;
 using Bicep.Core.Utils;
 using Bicep.IO.Abstraction;
+using System.Text;
 
 namespace Bicep.Cli.Commands;
 
@@ -27,17 +28,27 @@ public class FormatCommand(
 {
     public int Run(FormatArguments args)
     {
+        var anyDifferences = false;
+
         foreach (var (inputUri, outputUri) in inputOutputArgumentsResolver.ResolveFilePatternInputOutputArguments(args))
         {
             ArgumentHelper.ValidateBicepOrBicepParamFile(inputUri);
 
-            this.Format(args, inputUri, outputUri, args.OutputToStdOut);
+            var differs = this.Format(args, inputUri, outputUri, args.OutputToStdOut);
+            anyDifferences |= differs;
+        }
+
+        if (args.CheckOnly && anyDifferences)
+        {
+            // Non-zero exit code indicates that at least one file is not correctly formatted.
+            return 2;
         }
 
         return 0;
     }
 
-    public void Format(FormatArguments args, IOUri inputUri, IOUri outputUri, bool outputToStdOut)
+    // Returns true if the formatted output differs from the original.
+    public bool Format(FormatArguments args, IOUri inputUri, IOUri outputUri, bool outputToStdOut)
     {
         if (!fileExplorer.GetFile(inputUri).TryReadAllText().IsSuccess(out var fileContents, out var diagnosticBuilder))
         {
@@ -50,44 +61,54 @@ public class FormatCommand(
             throw new InvalidOperationException("Unable to create Bicep source file.");
         }
 
+        string formatted;
+
         if (sourceFile.Features.LegacyFormatterEnabled)
         {
             var v2Options = GetPrettyPrinterOptions(sourceFile, args);
             var legacyOptions = PrettyPrintOptions.FromV2Options(v2Options);
-            var output = PrettyPrinter.PrintProgram(sourceFile.ProgramSyntax, legacyOptions, sourceFile.LexingErrorLookup, sourceFile.ParsingErrorLookup);
+            formatted = PrettyPrinter.PrintProgram(sourceFile.ProgramSyntax, legacyOptions, sourceFile.LexingErrorLookup, sourceFile.ParsingErrorLookup);
+        }
+        else
+        {
+            var options = GetPrettyPrinterOptions(sourceFile, args);
+            var context = PrettyPrinterV2Context.Create(options, sourceFile.LexingErrorLookup, sourceFile.ParsingErrorLookup);
 
-            if (outputToStdOut)
-            {
-                io.Output.Write(output);
-                io.Output.Flush();
-            }
-            else
-            {
-                fileExplorer.GetFile(outputUri).WriteAllText(output);
-            }
-
-            return;
+            using var sw = new StringWriter();
+            PrettyPrinterV2.PrintTo(sw, sourceFile.ProgramSyntax, context);
+            formatted = sw.ToString();
         }
 
-        var options = GetPrettyPrinterOptions(sourceFile, args);
-        var context = PrettyPrinterV2Context.Create(options, sourceFile.LexingErrorLookup, sourceFile.ParsingErrorLookup);
+        var differs = !string.Equals(fileContents, formatted, StringComparison.Ordinal);
 
+        if (args.CheckOnly)
+        {
+            if (differs)
+            {
+                io.Output.WriteLine($"File not formatted: {inputUri.GetFilePath()}");
+                //io.Output.Write(GenerateUnifiedDiff(fileContents, formatted, inputUri.GetFilePath()));
+                io.Output.Flush();
+            }
+            // Do not modify files in check mode.
+            return differs;
+        }
+
+        // Normal (write) behavior:
         if (outputToStdOut)
         {
-            PrettyPrinterV2.PrintTo(io.Output, sourceFile.ProgramSyntax, context);
+            io.Output.Write(formatted);
             io.Output.Flush();
         }
         else
         {
-
-            using var stream = fileExplorer.GetFile(outputUri).OpenWrite();
-            using var writer = new StreamWriter(stream);
-
-
-            PrettyPrinterV2.PrintTo(writer, sourceFile.ProgramSyntax, context);
+            // Only write if actually changed to avoid touching timestamps unnecessarily.
+            if (differs)
+            {
+                fileExplorer.GetFile(outputUri).WriteAllText(formatted);
+            }
         }
 
-        return;
+        return differs;
     }
 
     private static PrettyPrinterV2Options GetPrettyPrinterOptions(BicepSourceFile sourceFile, FormatArguments args)
@@ -116,4 +137,6 @@ public class FormatCommand(
 
         return options;
     }
+
+
 }

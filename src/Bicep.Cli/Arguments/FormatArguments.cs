@@ -23,6 +23,11 @@ public class FormatArguments : ArgumentsBase, IFilePatternInputOutputArguments<F
                     OutputToStdOut = true;
                     break;
 
+                case "--check":
+                case "--verify":
+                    CheckOnly = true;
+                    break;
+
                 case ArgumentConstants.OutDir:
                     ArgumentHelper.ValidateNotAlreadySet(ArgumentConstants.OutDir, OutputDir);
                     OutputDir = ArgumentHelper.GetValueWithValidation(ArgumentConstants.OutDir, args, i);
@@ -111,8 +116,6 @@ public class FormatArguments : ArgumentsBase, IFilePatternInputOutputArguments<F
                     }
                     else
                     {
-                        // Either "true" or "false" is not supplied after "--insert-final-newline", or the value is not a valid boolean.
-                        // Treat it as only "--insert-final-newline" is specified without a value, and default to true.
                         InsertFinalNewline = true;
                     }
                     break;
@@ -166,18 +169,26 @@ public class FormatArguments : ArgumentsBase, IFilePatternInputOutputArguments<F
 
         if (OutputToStdOut && OutputFile is not null)
         {
-            throw new CommandLineException($"The --outfile and --stdout parameters cannot both be used");
+            throw new CommandLineException($"The --outfile and --stdout parameterscannot both be used");
         }
 
         if (OutputDir is not null && OutputFile is not null)
         {
             throw new CommandLineException($"The --outdir and --outfile parameters cannot both be used");
         }
+
+        // Additional validations for check mode
+        if (CheckOnly && (OutputDir is not null || OutputFile is not null))
+        {
+            throw new CommandLineException($"The --check parameter cannot be combined with --outdir or --outfile");
+        }
     }
 
     public static Func<FormatArguments, IOUri, string> OutputFileExtensionResolver { get; } = (_, inputUri) => inputUri.GetExtension().ToString();
 
     public bool OutputToStdOut { get; }
+
+    public bool CheckOnly { get; }
 
     public string? InputFile { get; }
 
